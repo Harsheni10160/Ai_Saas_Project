@@ -1,8 +1,33 @@
-import * as pdf from "pdf-parse";
 import mammoth from "mammoth";
 
+type PdfParseResult = {
+    text?: string;
+    numpages?: number;
+};
+
+type PdfParseFn = (
+    dataBuffer: Buffer | Uint8Array,
+    options?: Record<string, unknown>
+) => Promise<PdfParseResult>;
+
+// Import lib/pdf-parse.js directly to bypass pdf-parse/index.js's !module.parent debug file read.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const pdfParse = require("pdf-parse/lib/pdf-parse.js") as PdfParseFn;
+
 export async function extractTextFromPDF(buffer: Buffer): Promise<string> {
-    const data = await pdf.default(buffer);
+    if (!buffer || buffer.byteLength === 0) {
+        throw new Error("Empty PDF buffer");
+    }
+
+    // Copy into an isolated Uint8Array (byteOffset === 0) because Node Buffers < 8KB
+    // share a pooled ArrayBuffer slab and pdf-parse's bundled pdf.js reads from offset 0.
+    const isolatedBytes = new Uint8Array(buffer);
+    const data = await pdfParse(isolatedBytes);
+
+    if (typeof data?.text !== "string") {
+        throw new Error("PDF extraction returned invalid text output");
+    }
+
     return data.text;
 }
 

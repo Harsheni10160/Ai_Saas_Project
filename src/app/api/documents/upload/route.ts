@@ -74,23 +74,31 @@ async function processDocumentInBackground(documentId: string, buffer: Buffer, f
         // Extract and chunk text
         const chunks = await processDocument(buffer, fileType);
 
-        // Create embeddings
+        // Create embeddings (returns [] per chunk on failure instead of zero vectors)
         const embeddings = await createEmbeddings(chunks);
 
         // Store chunks with embeddings
-        await prisma.$transaction(
-            chunks.map((chunk, index) =>
-                prisma.documentChunk.create({
-                    data: {
-                        documentId,
-                        workspaceId,
-                        content: chunk,
-                        embedding: embeddings[index],
-                        metadata: { index, total: chunks.length },
-                    },
+        if (chunks.length > 0) {
+            await prisma.$transaction(
+                chunks.map((chunk, index) => {
+                    const embedding = Array.isArray(embeddings[index]) ? embeddings[index] : [];
+                    return prisma.documentChunk.create({
+                        data: {
+                            documentId,
+                            workspaceId,
+                            content: chunk,
+                            embedding,
+                            metadata: {
+                                index,
+                                total: chunks.length,
+                                embeddingStatus: embedding.length > 0 ? "gemini" : "lexical_fallback",
+                                embeddingDimensions: embedding.length,
+                            },
+                        },
+                    });
                 })
-            )
-        );
+            );
+        }
 
         // Update document status
         await prisma.document.update({

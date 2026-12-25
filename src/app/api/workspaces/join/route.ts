@@ -11,45 +11,81 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
         }
 
-        const { workspaceId } = await req.json();
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const token = typeof body.token === "string" ? body.token.trim() : "";
 
-        if (!workspaceId) {
-            return NextResponse.json({ error: "Workspace ID is required" }, { status: 400 });
+        if (!token) {
+            return NextResponse.json(
+                { error: "A valid invitation token is required to join a workspace" },
+                { status: 403 }
+            );
         }
 
-        // Check if workspace exists
-        const workspace = await prisma.workspace.findUnique({
-            where: { id: workspaceId },
+        const invite = await prisma.invite.findUnique({
+            where: { token },
+            include: { workspace: { select: { id: true, name: true } } },
         });
 
-        if (!workspace) {
-            return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
+        if (!invite) {
+            return NextResponse.json({ error: "Invalid invite token" }, { status: 404 });
         }
 
-        // Check if user is already a member
+        if (new Date() > invite.expires) {
+            return NextResponse.json({ error: "Invite has expired" }, { status: 400 });
+        }
+
+        const userEmail = session.user.email?.trim().toLowerCase();
+        if (!userEmail || userEmail !== invite.email.trim().toLowerCase()) {
+            return NextResponse.json(
+                { error: "This invite was sent to a different email address" },
+                { status: 403 }
+            );
+        }
+
         const existingMember = await prisma.workspaceMember.findUnique({
             where: {
                 userId_workspaceId: {
                     userId: session.user.id,
-                    workspaceId: workspaceId,
+                    workspaceId: invite.workspaceId,
                 },
             },
         });
 
         if (existingMember) {
-            return NextResponse.json({ message: "Already a member of this workspace" }, { status: 200 });
+            await prisma.invite.delete({ where: { id: invite.id } }).catch(() => {});
+            return NextResponse.json(
+                {
+                    message: "Already a member of this workspace",
+                    workspaceId: invite.workspaceId,
+                    workspaceName: invite.workspace.name,
+                },
+                { status: 200 }
+            );
         }
 
-        // Add user as a member
-        await prisma.workspaceMember.create({
-            data: {
-                userId: session.user.id,
-                workspaceId: workspaceId,
-                role: "MEMBER",
-            },
-        });
+        const assignedRole = invite.role === "ADMIN" ? "ADMIN" : "MEMBER";
 
-        return NextResponse.json({ message: "Joined workspace successfully" }, { status: 200 });
+        await prisma.$transaction([
+            prisma.workspaceMember.create({
+                data: {
+                    userId: session.user.id,
+                    workspaceId: invite.workspaceId,
+                    role: assignedRole,
+                },
+            }),
+            prisma.invite.delete({
+                where: { id: invite.id },
+            }),
+        ]);
+
+        return NextResponse.json(
+            {
+                message: "Joined workspace successfully",
+                workspaceId: invite.workspaceId,
+                workspaceName: invite.workspace.name,
+            },
+            { status: 200 }
+        );
     } catch (error) {
         console.error("[WORKSPACE_JOIN]", error);
         return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });

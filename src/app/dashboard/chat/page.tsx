@@ -9,15 +9,32 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useQueryClient } from "@tanstack/react-query";
 
+const PLAYGROUND_SESSION_KEY = "docxbot_playground_session_id";
+
+function generateSessionId(): string {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return `playground_${crypto.randomUUID()}`;
+    }
+    return `playground_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function ChatPage() {
     const queryClient = useQueryClient();
     const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
+    const [sessionId, setSessionId] = useState<string>("");
     const [messages, setMessages] = useState<Array<{ id: string; role: string; content: string }>>([]);
     const [input, setInput] = useState("");
     const [isLoading, setIsLoading] = useState(false);
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
+        const storedSessionId =
+            typeof window !== "undefined" ? window.sessionStorage.getItem(PLAYGROUND_SESSION_KEY) : null;
+        const resolvedSessionId = storedSessionId || generateSessionId();
+        if (!storedSessionId && typeof window !== "undefined") {
+            window.sessionStorage.setItem(PLAYGROUND_SESSION_KEY, resolvedSessionId);
+        }
+        setSessionId(resolvedSessionId);
         fetchActiveWorkspace();
     }, []);
 
@@ -39,9 +56,18 @@ export default function ChatPage() {
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!input.trim() || !activeWorkspaceId) return;
+        const trimmedInput = input.trim();
+        if (!trimmedInput || !activeWorkspaceId || isLoading) return;
 
-        const userMessage = { id: Date.now().toString(), role: "user", content: input };
+        const activeSessionId = sessionId || generateSessionId();
+        if (!sessionId) {
+            setSessionId(activeSessionId);
+        }
+
+        const userMessage = { id: Date.now().toString(), role: "user", content: trimmedInput };
+        const historySnapshot = messages.map(({ role, content }) => ({ role, content }));
+        const assistantId = (Date.now() + 1).toString();
+
         setMessages((prev) => [...prev, userMessage]);
         setInput("");
         setIsLoading(true);
@@ -52,34 +78,57 @@ export default function ChatPage() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     workspaceId: activeWorkspaceId,
-                    sessionId: "test-session",
-                    message: input,
-                    conversationHistory: messages,
+                    sessionId: activeSessionId,
+                    message: trimmedInput,
+                    conversationHistory: historySnapshot,
                 }),
             });
 
-            if (!res.ok) throw new Error("Failed to send message");
+            if (!res.ok) {
+                const errPayload = await res.json().catch(() => null);
+                throw new Error(
+                    (errPayload && typeof errPayload.error === "string" && errPayload.error) ||
+                        `Chat request failed (${res.status})`
+                );
+            }
 
-            const reader = res.body?.getReader();
+            if (!res.body) {
+                throw new Error("Empty response stream from server");
+            }
+
+            const reader = res.body.getReader();
             const decoder = new TextDecoder();
 
-            setMessages((prev) => [...prev, { id: (Date.now() + 1).toString(), role: "assistant", content: "" }]);
+            setMessages((prev) => [...prev, { id: assistantId, role: "assistant", content: "" }]);
 
-            while (reader) {
+            while (true) {
                 const { done, value } = await reader.read();
                 if (done) break;
-                const chunk = decoder.decode(value);
-                setMessages((prev) => {
-                    const lastMsg = prev[prev.length - 1];
-                    if (lastMsg.role === "assistant") {
-                        return [...prev.slice(0, -1), { ...lastMsg, content: lastMsg.content + chunk }];
-                    }
-                    return prev;
-                });
+                const chunk = decoder.decode(value, { stream: true });
+                if (chunk) {
+                    setMessages((prev) =>
+                        prev.map((msg) =>
+                            msg.id === assistantId ? { ...msg, content: msg.content + chunk } : msg
+                        )
+                    );
+                }
             }
+
+            const trailingChunk = decoder.decode();
+            if (trailingChunk) {
+                setMessages((prev) =>
+                    prev.map((msg) =>
+                        msg.id === assistantId ? { ...msg, content: msg.content + trailingChunk } : msg
+                    )
+                );
+            }
+
             queryClient.invalidateQueries({ queryKey: ["dashboardSummary"] });
         } catch (error) {
-            toast.error("Failed to generate response");
+            setMessages((prev) =>
+                prev.filter((msg) => !(msg.id === assistantId && msg.content.length === 0))
+            );
+            toast.error(error instanceof Error ? error.message : "Failed to generate response");
         } finally {
             setIsLoading(false);
         }
@@ -102,7 +151,19 @@ export default function ChatPage() {
                         <p className="text-xs text-zinc-500">Testing environment</p>
                     </div>
                 </div>
-                <Button variant="outline" size="sm" onClick={() => setMessages([])} className="text-zinc-500">
+                <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                        setMessages([]);
+                        const nextId = generateSessionId();
+                        setSessionId(nextId);
+                        if (typeof window !== "undefined") {
+                            window.sessionStorage.setItem(PLAYGROUND_SESSION_KEY, nextId);
+                        }
+                    }}
+                    className="text-zinc-500"
+                >
                     <RefreshCcw className="w-4 h-4 mr-2" />
                     Reset Chat
                 </Button>

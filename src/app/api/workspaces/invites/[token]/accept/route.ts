@@ -34,28 +34,30 @@ export async function POST(
             return new NextResponse("Invite has expired", { status: 400 });
         }
 
-        // Optional: Check if the user email matches the invite email
-        // if (session.user.email !== invite.email) {
-        //     return new NextResponse("This invite was sent to a different email address", { status: 403 });
-        // }
+        const userEmail = session.user.email?.trim().toLowerCase();
+        if (!userEmail || userEmail !== invite.email.trim().toLowerCase()) {
+            return new NextResponse("This invite was sent to a different email address", { status: 403 });
+        }
 
-        // Add user to workspace
-        const member = await prisma.workspaceMember.upsert({
+        const existingMember = await prisma.workspaceMember.findUnique({
             where: {
                 userId_workspaceId: {
                     userId: session.user.id,
                     workspaceId: invite.workspaceId,
                 },
             },
-            update: {
-                role: invite.role,
-            },
-            create: {
-                userId: session.user.id,
-                workspaceId: invite.workspaceId,
-                role: invite.role,
-            },
         });
+
+        if (!existingMember) {
+            const assignedRole = invite.role === "ADMIN" ? "ADMIN" : "MEMBER";
+            await prisma.workspaceMember.create({
+                data: {
+                    userId: session.user.id,
+                    workspaceId: invite.workspaceId,
+                    role: assignedRole,
+                },
+            });
+        }
 
         // Delete the invite after use
         await prisma.invite.delete({

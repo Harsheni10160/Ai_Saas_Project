@@ -14,10 +14,22 @@ export async function GET(req: NextRequest) {
         }
 
         const { searchParams } = new URL(req.url);
-        const workspaceId = searchParams.get("workspaceId");
+        const workspaceId = searchParams.get("workspaceId")?.trim();
 
         if (!workspaceId) {
             return NextResponse.json({ error: "Missing workspace ID" }, { status: 400 });
+        }
+
+        const membership = await prisma.workspaceMember.findFirst({
+            where: {
+                workspaceId,
+                userId: session.user.id,
+            },
+            select: { id: true },
+        });
+
+        if (!membership) {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 });
         }
 
         // Total conversations

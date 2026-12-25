@@ -10,10 +10,10 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 
 function InviteContent() {
-    const { data: session, status } = useSession();
+    const { status } = useSession();
     const router = useRouter();
     const searchParams = useSearchParams();
-    const workspaceId = searchParams.get("workspace");
+    const inviteToken = searchParams.get("token");
 
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -26,13 +26,13 @@ function InviteContent() {
             return;
         }
 
-        if (status === "authenticated" && workspaceId) {
+        if (status === "authenticated" && inviteToken) {
             joinWorkspace();
-        } else if (status === "authenticated" && !workspaceId) {
-            setError("Invalid invite link: Workspace ID is missing.");
+        } else if (status === "authenticated" && !inviteToken) {
+            setError("Invalid invite link: Invitation token is missing.");
             setLoading(false);
         }
-    }, [status, workspaceId, router]);
+    }, [status, inviteToken, router]);
 
     const joinWorkspace = async () => {
         try {
@@ -40,7 +40,7 @@ function InviteContent() {
             const res = await fetch("/api/workspaces/join", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ workspaceId }),
+                body: JSON.stringify({ token: inviteToken }),
             });
 
             const data = await res.json();
@@ -53,11 +53,13 @@ function InviteContent() {
             toast.success("Joined workspace successfully!");
 
             // Set active workspace cookie for consistency
-            document.cookie = `active_workspace_id=${workspaceId}; path=/; max-age=2592000; samesite=lax`;
+            if (data.workspaceId) {
+                document.cookie = `active_workspace_id=${data.workspaceId}; path=/; max-age=2592000; samesite=lax`;
+            }
 
             // Auto redirect after a short delay
             setTimeout(() => {
-                router.push(`/dashboard?workspace=${workspaceId}`);
+                router.push(data.workspaceId ? `/dashboard?workspace=${data.workspaceId}` : "/dashboard");
             }, 2000);
         } catch (err: any) {
             console.error("Join workspace error:", err);

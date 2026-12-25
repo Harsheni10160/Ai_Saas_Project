@@ -20,10 +20,11 @@ export async function POST(
         }
 
         const { workspaceId } = params;
-        const body = await req.json();
-        const { email, role = Role.MEMBER } = body;
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const rawEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+        const assignedRole = body.role === Role.ADMIN ? Role.ADMIN : Role.MEMBER;
 
-        if (!email) {
+        if (!rawEmail) {
             return new NextResponse("Email is required", { status: 400 });
         }
 
@@ -45,27 +46,26 @@ export async function POST(
         const invite = await prisma.invite.upsert({
             where: {
                 email_workspaceId: {
-                    email,
+                    email: rawEmail,
                     workspaceId,
                 },
             },
             update: {
-                role,
+                role: assignedRole,
                 token: nanoid(32),
                 expires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
             },
             create: {
-                email,
+                email: rawEmail,
                 workspaceId,
-                role,
+                role: assignedRole,
                 token: nanoid(32),
                 expires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
             },
         });
 
-        // In a real app, you would send an email here.
-        // For this task, we return the invite link for demo purposes.
-        const inviteUrl = `${process.env.NEXT_PUBLIC_APP_URL}/invite/${invite.token}`;
+        const baseUrl = process.env.NEXT_PUBLIC_APP_URL || "";
+        const inviteUrl = `${baseUrl}/invite?token=${invite.token}`;
 
         return NextResponse.json({ invite, inviteUrl });
     } catch (error) {

@@ -54,6 +54,12 @@ export default function TeamPage() {
     const [inviteEmail, setInviteEmail] = useState("");
     const [inviteRole, setInviteRole] = useState("MEMBER");
     const [inviting, setInviting] = useState(false);
+    const [generatingLink, setGeneratingLink] = useState(false);
+    const [generatedInvite, setGeneratedInvite] = useState<{
+        email: string;
+        role: string;
+        url: string;
+    } | null>(null);
     const [removing, setRemoving] = useState(false);
     const [copied, setCopied] = useState(false);
     const [currentUserRole, setCurrentUserRole] = useState<string | null>(null);
@@ -133,12 +139,77 @@ export default function TeamPage() {
         }
     };
 
-    const copyInviteLink = () => {
-        const inviteLink = `${window.location.origin}/invite?workspace=${workspace?.id}`;
-        navigator.clipboard.writeText(inviteLink);
-        setCopied(true);
-        toast.success("Invite link copied!");
-        setTimeout(() => setCopied(false), 2000);
+    const copyInviteLink = async () => {
+        if (generatingLink) return;
+
+        const normalizedEmail = inviteEmail.trim().toLowerCase();
+        if (!normalizedEmail) {
+            toast.error("Please enter the invitee's email address first");
+            return;
+        }
+
+        if (!workspace?.id) {
+            toast.error("Active workspace not loaded");
+            return;
+        }
+
+        const effectiveRole = inviteRole === "ADMIN" ? "ADMIN" : "MEMBER";
+
+        // Reuse already-generated invite link for the same email/role to avoid duplicate requests
+        if (
+            generatedInvite &&
+            generatedInvite.email === normalizedEmail &&
+            generatedInvite.role === effectiveRole
+        ) {
+            try {
+                await navigator.clipboard.writeText(generatedInvite.url);
+                setCopied(true);
+                toast.success("Invite link copied!");
+                setTimeout(() => setCopied(false), 2000);
+            } catch {
+                toast.error("Failed to copy invite link to clipboard");
+            }
+            return;
+        }
+
+        try {
+            setGeneratingLink(true);
+            const res = await fetch(`/api/workspaces/${workspace.id}/invites`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    email: normalizedEmail,
+                    role: effectiveRole,
+                }),
+            });
+
+            if (!res.ok) {
+                const errText = await res.text().catch(() => "");
+                throw new Error(errText || "Failed to generate invite link");
+            }
+
+            const data = await res.json();
+            const token = data?.invite?.token;
+            if (!token) {
+                throw new Error("Invite token missing from server response");
+            }
+
+            const inviteLink = `${window.location.origin}/invite?token=${encodeURIComponent(token)}`;
+            setGeneratedInvite({
+                email: normalizedEmail,
+                role: effectiveRole,
+                url: inviteLink,
+            });
+
+            await navigator.clipboard.writeText(inviteLink);
+            setCopied(true);
+            toast.success("Invite link generated and copied!");
+            setTimeout(() => setCopied(false), 2000);
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Failed to generate invite link");
+        } finally {
+            setGeneratingLink(false);
+        }
     };
 
     const isOwner = currentUserRole === "OWNER";
@@ -227,7 +298,16 @@ export default function TeamPage() {
             </div>
 
             {/* Invite Modal */}
-            <Dialog open={showInviteModal} onOpenChange={setShowInviteModal}>
+            <Dialog
+                open={showInviteModal}
+                onOpenChange={(open) => {
+                    setShowInviteModal(open);
+                    if (!open) {
+                        setGeneratedInvite(null);
+                        setCopied(false);
+                    }
+                }}
+            >
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>Invite Team Member</DialogTitle>
@@ -258,9 +338,21 @@ export default function TeamPage() {
                         </div>
 
                         <div className="pt-2">
-                            <Button variant="outline" className="w-full" onClick={copyInviteLink}>
-                                {copied ? <Check className="w-4 h-4 mr-2" /> : <Copy className="w-4 h-4 mr-2" />}
-                                {copied ? 'Link Copied' : 'Copy Invite Link'}
+                            <Button
+                                type="button"
+                                variant="outline"
+                                className="w-full"
+                                onClick={copyInviteLink}
+                                disabled={generatingLink || inviting}
+                            >
+                                {generatingLink ? (
+                                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                                ) : copied ? (
+                                    <Check className="w-4 h-4 mr-2" />
+                                ) : (
+                                    <Copy className="w-4 h-4 mr-2" />
+                                )}
+                                {generatingLink ? "Generating Link..." : copied ? "Link Copied" : "Copy Invite Link"}
                             </Button>
                         </div>
                     </div>

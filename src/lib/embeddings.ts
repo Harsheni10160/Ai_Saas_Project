@@ -1,56 +1,97 @@
-import OpenAI from "openai";
+import {
+    createGeminiEmbedding,
+    EmbeddingTaskType,
+    GEMINI_EMBEDDING_DIMENSIONS,
+    GeminiApiError,
+} from "./gemini";
 
-const getEmbeddingsClient = () => {
-    // Embeddings require OpenAI as Cerebras doesn't support them currently
-    const apiKey = process.env.OPENAI_API_KEY || process.env.CEREBRAS_API_KEY || "sk-placeholder";
+export const EMBEDDING_DIMENSIONS = GEMINI_EMBEDDING_DIMENSIONS;
 
-    // Explicitly use OpenAI for embeddings unless someone provides a specific different baseURL
-    // Cerebras baseURL "https://api.cerebras.ai/v1" will NOT work for embeddings
-    const baseURL = process.env.OPENAI_API_KEY ? undefined : undefined;
-
-    return new OpenAI({
-        apiKey,
-        // Only use custom baseURL if specifically using a provider that supports embeddings
-        // Default to OpenAI's actual endpoint if we have an OpenAI key
-    });
-};
-
-export async function createEmbedding(text: string): Promise<number[]> {
-    if (!process.env.OPENAI_API_KEY && !process.env.CEREBRAS_API_KEY) {
-        console.warn("No API key configured for embeddings, returning placeholder embedding");
-        return Array(1536).fill(0);
+/**
+ * Validates that an embedding vector has the expected dimensionality,
+ * contains only finite numbers, and is not a legacy all-zero fallback vector.
+ */
+export function isValidEmbedding(
+    embedding: unknown,
+    expectedDimensions: number = EMBEDDING_DIMENSIONS
+): embedding is number[] {
+    if (!Array.isArray(embedding) || embedding.length !== expectedDimensions) {
+        return false;
     }
 
-    const openai = getEmbeddingsClient();
+    let hasNonZero = false;
+    for (let i = 0; i < embedding.length; i++) {
+        const value = embedding[i];
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+            return false;
+        }
+        if (value !== 0) {
+            hasNonZero = true;
+        }
+    }
+
+    return hasNonZero;
+}
+
+export async function createEmbedding(
+    text: string,
+    taskType: EmbeddingTaskType = "RETRIEVAL_QUERY"
+): Promise<number[]> {
+    if (!text || !text.trim()) {
+        return [];
+    }
+
+    if (!process.env.GEMINI_API_KEY?.trim()) {
+        console.warn("GEMINI_API_KEY is not configured; returning empty embedding for lexical fallback.");
+        return [];
+    }
 
     try {
-        const response = await openai.embeddings.create({
-            model: "text-embedding-3-small",
-            input: text.replace(/\n/g, " "), // Best practice for OpenAI embeddings
+        return await createGeminiEmbedding({
+            text,
+            taskType,
+            dimensions: EMBEDDING_DIMENSIONS,
         });
-        return response.data[0].embedding;
-    } catch (error: any) {
-        console.error("EMBEDDING_CREATION_FAILED:", error?.message || error);
-        if (error?.status === 404 || error?.message?.includes("Cerebras")) {
-            console.warn("Cerebras does not support embeddings. Please provide an OPENAI_API_KEY.");
+    } catch (error) {
+        if (error instanceof GeminiApiError) {
+            console.error("EMBEDDING_CREATION_FAILED:", {
+                code: error.code,
+                status: error.status,
+                isRateLimit: error.isRateLimit,
+                message: error.message,
+            });
+        } else {
+            console.error(
+                "EMBEDDING_CREATION_FAILED:",
+                error instanceof Error ? error.message : String(error)
+            );
         }
-        return Array(1536).fill(0);
+        return [];
     }
 }
 
 export async function createEmbeddings(texts: string[]): Promise<number[][]> {
-    if (!process.env.CEREBRAS_API_KEY) {
-        console.warn("No API key configured, returning placeholder embeddings");
-        // Return placeholder embeddings
-        return texts.map(() => Array(1536).fill(0));
+    if (!Array.isArray(texts) || texts.length === 0) {
+        return [];
     }
 
-    try {
-        // Batch processing would be better for production, but following the roadmap's logic
-        const embeddings = await Promise.all(texts.map((text) => createEmbedding(text)));
-        return embeddings;
-    } catch (error) {
-        console.warn("Embeddings creation failed, returning placeholders");
-        return texts.map(() => Array(1536).fill(0));
+    if (!process.env.GEMINI_API_KEY?.trim()) {
+        console.warn("GEMINI_API_KEY is not configured; storing empty embeddings for lexical fallback.");
+        return texts.map(() => []);
     }
+
+    const results: number[][] = new Array(texts.length);
+    const batchSize = 5;
+
+    for (let i = 0; i < texts.length; i += batchSize) {
+        const batch = texts.slice(i, i + batchSize);
+        const batchEmbeddings = await Promise.all(
+            batch.map((text) => createEmbedding(text, "RETRIEVAL_DOCUMENT"))
+        );
+        for (let j = 0; j < batchEmbeddings.length; j++) {
+            results[i + j] = batchEmbeddings[j];
+        }
+    }
+
+    return results;
 }

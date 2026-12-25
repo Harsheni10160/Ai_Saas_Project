@@ -1,35 +1,66 @@
-import { NextResponse } from 'next/server'
-import type { NextRequest } from 'next/server'
+import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
+import { resolveInternalCorsOrigin, resolveWidgetCorsOrigin } from "@/lib/cors";
 
 export async function middleware(request: NextRequest) {
-    // Handle CORS preflight
-    if (request.method === 'OPTIONS') {
+    const pathname = request.nextUrl.pathname;
+    const isWidgetRoute = pathname.startsWith("/api/widget");
+    const originHeader = request.headers.get("origin");
+    const requestOrigin = request.nextUrl.origin;
+
+    const allowedOrigin = isWidgetRoute
+        ? resolveWidgetCorsOrigin(originHeader, requestOrigin)
+        : resolveInternalCorsOrigin(originHeader, requestOrigin);
+
+    const allowedMethods = isWidgetRoute
+        ? "GET, POST, OPTIONS"
+        : "GET, POST, PUT, PATCH, DELETE, OPTIONS";
+    const allowedHeaders = isWidgetRoute
+        ? "Content-Type"
+        : "Content-Type, Authorization";
+
+    if (request.method === "OPTIONS") {
+        if (originHeader && !allowedOrigin) {
+            return new NextResponse("CORS origin not allowed", {
+                status: 403,
+                headers: { Vary: "Origin" },
+            });
+        }
+
+        const preflightHeaders: Record<string, string> = {
+            "Access-Control-Allow-Methods": allowedMethods,
+            "Access-Control-Allow-Headers": allowedHeaders,
+            "Access-Control-Max-Age": "86400",
+            Vary: "Origin",
+        };
+        if (allowedOrigin) {
+            preflightHeaders["Access-Control-Allow-Origin"] = allowedOrigin;
+            if (!isWidgetRoute) {
+                preflightHeaders["Access-Control-Allow-Credentials"] = "true";
+            }
+        }
+
         return new NextResponse(null, {
             status: 204,
-            headers: {
-                'Access-Control-Allow-Origin': '*',
-                'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-                'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-                'Access-Control-Max-Age': '86400',
-            },
-        })
+            headers: preflightHeaders,
+        });
     }
 
-    const response = NextResponse.next()
+    const response = NextResponse.next();
+    response.headers.set("Vary", "Origin");
 
-    // Workspace scoping: If user is on a /dashboard route and has no active_workspace_id cookie,
-    // we should ideally set it. However, middleware cannot easily call prisma or getServerSession 
-    // without significant perf impact or complex edge runtime setup.
-    // Instead, we'll ensure the cookie exists or is set by the client/API.
+    if (allowedOrigin) {
+        response.headers.set("Access-Control-Allow-Origin", allowedOrigin);
+        response.headers.set("Access-Control-Allow-Methods", allowedMethods);
+        response.headers.set("Access-Control-Allow-Headers", allowedHeaders);
+        if (!isWidgetRoute) {
+            response.headers.set("Access-Control-Allow-Credentials", "true");
+        }
+    }
 
-    // Add CORS headers to all responses
-    response.headers.set('Access-Control-Allow-Origin', '*')
-    response.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-    response.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization')
-
-    return response
+    return response;
 }
 
 export const config = {
-    matcher: '/api/:path*',
-}
+    matcher: "/api/:path*",
+};

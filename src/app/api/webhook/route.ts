@@ -1,21 +1,35 @@
 import { NextRequest, NextResponse } from "next/server";
-import { stripe } from "@/lib/stripe";
+import { getStripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import Stripe from "stripe";
 
 export async function POST(req: NextRequest) {
     const body = await req.text();
-    const signature = req.headers.get("stripe-signature")!;
+    const signature = req.headers.get("stripe-signature");
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+
+    if (!signature) {
+        return new NextResponse("Missing stripe-signature header", { status: 400 });
+    }
+
+    if (!webhookSecret) {
+        console.error("STRIPE_WEBHOOK_SECRET is not configured");
+        return new NextResponse("Webhook secret not configured", { status: 500 });
+    }
+
+    let stripe: Stripe;
+    try {
+        stripe = getStripe();
+    } catch (error) {
+        console.error("STRIPE_INIT_ERROR:", error instanceof Error ? error.message : String(error));
+        return new NextResponse("Stripe not configured", { status: 500 });
+    }
 
     let event: Stripe.Event;
 
     try {
-        event = stripe.webhooks.constructEvent(
-            body,
-            signature,
-            process.env.STRIPE_WEBHOOK_SECRET!
-        );
-    } catch (error) {
+        event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
+    } catch {
         return new NextResponse("Webhook signature verification failed", { status: 400 });
     }
 

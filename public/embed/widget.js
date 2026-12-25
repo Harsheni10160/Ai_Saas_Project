@@ -53,7 +53,11 @@
     // Fetch Config
     async function fetchConfig() {
         try {
-            const response = await fetch(`${API_BASE_URL}/api/widget/config?key=${WORKSPACE_ID}`);
+            const response = await fetch(`${API_BASE_URL}/api/widget/config?key=${encodeURIComponent(WORKSPACE_ID)}`);
+            if (response.status === 403) {
+                container.style.display = 'none';
+                return;
+            }
             if (response.ok) {
                 config = await response.json();
                 applyConfig();
@@ -63,17 +67,28 @@
         }
     }
 
+    function isSafeCssColor(color) {
+        return typeof color === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(color.trim());
+    }
+
     function applyConfig() {
         if (!config) return;
 
-        // Update header
+        // Update header safely without innerHTML to prevent XSS from chatbotName
         const headerTitle = container.querySelector('#chat-header div');
         if (headerTitle) {
-            headerTitle.innerHTML = `<span class="status-dot"></span>${config.chatbotName || 'AI Support'}`;
+            const dot = document.createElement('span');
+            dot.className = 'status-dot';
+            const titleText = document.createTextNode(
+                typeof config.chatbotName === 'string' && config.chatbotName.trim()
+                    ? config.chatbotName.trim()
+                    : 'AI Support'
+            );
+            headerTitle.replaceChildren(dot, titleText);
         }
 
-        // Apply primary color
-        if (config.primaryColor) {
+        // Apply primary color only if it is a valid hex color
+        if (isSafeCssColor(config.primaryColor)) {
             const button = container.querySelector('#ai-support-button');
             const header = container.querySelector('#chat-header');
             const sendButton = container.querySelector('#send-button');

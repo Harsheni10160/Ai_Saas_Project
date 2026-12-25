@@ -187,21 +187,69 @@
 
   <script>
     (function() {
-      // Configuration extracted from data attributes on the script tag
+      // Configuration extracted from URL query (?key=...) or script data attributes
       const script = document.currentScript;
-      const WORKSPACE_ID = script?.getAttribute('data-workspace') || 'WORKSPACE_ID_HERE';
-      const API_URL = window.location.origin; // Usually hosted on the same domain or configured
+      const params = new URLSearchParams(window.location.search);
+      const WIDGET_KEY =
+        params.get('key') ||
+        params.get('workspace') ||
+        script?.getAttribute('data-workspace') ||
+        '';
+      const API_URL = script?.getAttribute('data-api-url') || window.location.origin;
 
+      const container = document.getElementById('ai-support-widget-container');
       const button = document.getElementById('ai-support-button');
       const chat = document.getElementById('ai-support-chat');
+      const header = document.getElementById('chat-header');
+      const headerTitle = header ? header.querySelector('span') : null;
       const messagesContainer = document.getElementById('chat-messages');
       const input = document.getElementById('chat-input');
       const sendButton = document.getElementById('send-button');
 
-      let sessionId = localStorage.getItem('ai_support_session_id') || Math.random().toString(36).substring(7);
+      if (!WIDGET_KEY) {
+        console.error('AI Support Widget: Missing widget public key');
+        if (container) container.style.display = 'none';
+        return;
+      }
+
+      let sessionId = localStorage.getItem('ai_support_session_id') || ('sess_' + Math.random().toString(36).substring(2, 15));
       localStorage.setItem('ai_support_session_id', sessionId);
-      
+
       let conversationHistory = [];
+
+      function isSafeCssColor(color) {
+        return typeof color === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(color.trim());
+      }
+
+      async function fetchConfig() {
+        try {
+          const response = await fetch(`${API_URL}/api/widget/config?key=${encodeURIComponent(WIDGET_KEY)}`, {
+            mode: 'cors',
+          });
+          if (response.status === 403 || response.status === 404) {
+            if (container) container.style.display = 'none';
+            return;
+          }
+          if (!response.ok) return;
+
+          const config = await response.json();
+          if (headerTitle) {
+            headerTitle.textContent =
+              typeof config.chatbotName === 'string' && config.chatbotName.trim()
+                ? config.chatbotName.trim()
+                : 'AI Support';
+          }
+          if (isSafeCssColor(config.primaryColor)) {
+            if (button) button.style.backgroundColor = config.primaryColor;
+            if (header) header.style.backgroundColor = config.primaryColor;
+            if (sendButton) sendButton.style.backgroundColor = config.primaryColor;
+          }
+        } catch (error) {
+          console.error('AI Support Widget: Failed to fetch config', error);
+        }
+      }
+
+      fetchConfig();
 
       button.addEventListener('click', () => {
         chat.classList.toggle('open');
@@ -221,29 +269,34 @@
         const typingId = showTyping();
 
         try {
-          const response = await fetch(`${API_URL}/api/chat`, {
+          const response = await fetch(`${API_URL}/api/widget/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            mode: 'cors',
             body: JSON.stringify({
-              workspaceId: WORKSPACE_ID,
+              workspaceId: WIDGET_KEY,
               sessionId,
               message,
               conversationHistory,
             }),
           });
 
+          if (!response.ok) {
+            throw new Error(response.status === 403 ? 'Widget is disabled for this workspace.' : 'Failed to fetch response');
+          }
+
           const data = await response.json();
-          
+
           // Remove typing indicator
           document.getElementById(typingId)?.remove();
-          
+
           // Add assistant response to UI
-          addMessage('assistant', data.response);
-          
+          addMessage('assistant', data.response || 'Sorry, I could not generate a response.');
+
           // Add to history
           conversationHistory.push({ role: 'user', content: message });
-          conversationHistory.push({ role: 'assistant', content: data.response });
-          
+          conversationHistory.push({ role: 'assistant', content: data.response || '' });
+
           // Keep history reasonable
           if (conversationHistory.length > 20) conversationHistory = conversationHistory.slice(-10);
 
