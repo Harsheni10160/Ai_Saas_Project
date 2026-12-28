@@ -50,12 +50,28 @@ export function getGeminiApiKey(): string {
 }
 
 function toGeminiContents(messages: ChatMessageInput[]) {
-    return messages
-        .filter((msg) => msg && msg.role !== "system" && typeof msg.content === "string" && msg.content.trim().length > 0)
-        .map((msg) => ({
-            role: msg.role === "assistant" ? "model" : "user",
-            parts: [{ text: msg.content }],
-        }));
+    const normalized: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+
+    for (const msg of messages) {
+        if (!msg || msg.role === "system" || typeof msg.content !== "string") continue;
+        const text = msg.content.trim();
+        if (!text) continue;
+
+        const role: "user" | "model" = msg.role === "assistant" ? "model" : "user";
+        // Gemini conversations should begin with a user turn
+        if (normalized.length === 0 && role === "model") {
+            continue;
+        }
+
+        const prev = normalized[normalized.length - 1];
+        if (prev && prev.role === role) {
+            prev.parts.push({ text });
+        } else {
+            normalized.push({ role, parts: [{ text }] });
+        }
+    }
+
+    return normalized;
 }
 
 interface GeminiResponsePart {
