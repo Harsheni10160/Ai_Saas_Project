@@ -183,11 +183,16 @@ export function rankChunksHybrid(
     return semanticCandidates.slice(0, limit);
 }
 
+export interface FindRelevantChunksOptions {
+    allowOverviewFallback?: boolean;
+}
+
 export async function findRelevantChunks(
     workspaceId: string,
     queryEmbedding: number[],
     limit: number = 5,
-    queryText?: string
+    queryText?: string,
+    options: FindRelevantChunksOptions = {}
 ): Promise<RelevantChunk[]> {
     const chunks = await prisma.documentChunk.findMany({
         where: { workspaceId },
@@ -196,6 +201,7 @@ export async function findRelevantChunks(
             documentId: true,
             embedding: true,
         },
+        orderBy: { createdAt: "asc" },
     });
 
     if (chunks.length === 0) {
@@ -207,7 +213,18 @@ export async function findRelevantChunks(
         isValidEmbedding(c.embedding, EMBEDDING_DIMENSIONS)
     ).length;
 
-    const results = rankChunksHybrid(chunks, queryEmbedding, limit, queryText);
+    let results = rankChunksHybrid(chunks, queryEmbedding, limit, queryText);
+
+    // For broad company/document overview questions when lexical keywords didn't match,
+    // return opening workspace chunks so the assistant can summarize available information.
+    if (results.length === 0 && options.allowOverviewFallback) {
+        results = chunks.slice(0, limit).map((chunk) => ({
+            content: chunk.content,
+            documentId: chunk.documentId,
+            similarity: 0.1,
+            retrievalMode: "lexical" as const,
+        }));
+    }
 
     if (!hasValidQueryVector || validChunkCount === 0) {
         console.warn("RAG_LEXICAL_FALLBACK_USED:", {

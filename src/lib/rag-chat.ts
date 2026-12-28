@@ -1,6 +1,88 @@
 import { createEmbedding } from "./embeddings";
 import { ChatMessageInput, generateGeminiContent } from "./gemini";
+import { prisma } from "./prisma";
+import {
+    buildRetrievalQuery,
+    buildSupportSystemPrompt,
+    isOverviewQuery,
+    isPureConversationalQuery,
+} from "./prompts";
 import { findRelevantChunks, RelevantChunk } from "./vector-search";
+
+export function sanitizeConversationHistory(history: unknown): ChatMessageInput[] {
+    if (!Array.isArray(history)) return [];
+    return history
+        .filter(
+            (msg): msg is { role?: unknown; content?: unknown } =>
+                Boolean(msg && typeof msg === "object")
+        )
+        .map((msg) => ({
+            role: (msg.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
+            content: typeof msg.content === "string" ? msg.content : "",
+        }))
+        .filter((msg) => msg.content.trim().length > 0)
+        .slice(-20);
+}
+
+export async function prepareChatContext(
+    workspaceId: string,
+    userMessage: string,
+    conversationHistory: unknown = [],
+    limit: number = 5
+): Promise<{
+    systemPrompt: string;
+    safeHistory: ChatMessageInput[];
+    relevantChunks: RelevantChunk[];
+}> {
+    const safeHistory = sanitizeConversationHistory(conversationHistory);
+    const conversationalOnly = isPureConversationalQuery(userMessage);
+
+    const [workspace, documentCount] = await Promise.all([
+        typeof prisma.workspace?.findUnique === "function"
+            ? prisma.workspace.findUnique({
+                  where: { id: workspaceId },
+                  select: { name: true, chatbotName: true },
+              })
+            : Promise.resolve(null),
+        typeof prisma.document?.count === "function"
+            ? prisma.document.count({
+                  where: { workspaceId },
+              })
+            : Promise.resolve<number | null>(null),
+    ]);
+
+    let relevantChunks: RelevantChunk[] = [];
+    if (!conversationalOnly && (documentCount === null || documentCount > 0)) {
+        try {
+            const retrievalQuery = buildRetrievalQuery(userMessage, safeHistory);
+            const queryEmbedding = await createEmbedding(retrievalQuery, "RETRIEVAL_QUERY");
+            relevantChunks = await findRelevantChunks(
+                workspaceId,
+                queryEmbedding,
+                limit,
+                retrievalQuery,
+                { allowOverviewFallback: isOverviewQuery(userMessage) }
+            );
+        } catch (ragError) {
+            console.error("RAG_RETRIEVAL_ERROR:", ragError);
+        }
+    }
+
+    const context =
+        relevantChunks.length > 0
+            ? relevantChunks.map((chunk, i) => `[Context ${i + 1}]: ${chunk.content}`).join("\n\n")
+            : "";
+
+    const systemPrompt = buildSupportSystemPrompt({
+        context,
+        workspaceName: workspace?.name ?? null,
+        chatbotName: workspace?.chatbotName ?? null,
+        hasDocuments: documentCount === null ? relevantChunks.length > 0 : documentCount > 0,
+        isConversationalOnly: conversationalOnly,
+    });
+
+    return { systemPrompt, safeHistory, relevantChunks };
+}
 
 export async function generateRAGResponse(
     workspaceId: string,
@@ -10,47 +92,17 @@ export async function generateRAGResponse(
     response: string;
     sources: string[];
 }> {
-    let relevantChunks: RelevantChunk[] = [];
-    try {
-        const queryEmbedding = await createEmbedding(userMessage, "RETRIEVAL_QUERY");
-        relevantChunks = await findRelevantChunks(workspaceId, queryEmbedding, 5, userMessage);
-    } catch (ragError) {
-        console.error("RAG_RETRIEVAL_ERROR:", ragError);
-    }
-
-    const context =
-        relevantChunks.length > 0
-            ? relevantChunks.map((chunk, i) => `[Context ${i + 1}]: ${chunk.content}`).join("\n\n")
-            : "No relevant context found in your documents.";
-
-    const systemPrompt = `You are a helpful customer support assistant. Use the following context from the company's documentation to answer questions. If you cannot find the answer in the context, say so politely.
-
-Context:
-${context}
-
-Instructions:
-- Be friendly and professional
-- Answer based on the provided context
-- If the context doesn't contain the answer, acknowledge it
-- Keep responses concise but helpful`;
-
-    const safeHistory: ChatMessageInput[] = Array.isArray(conversationHistory)
-        ? conversationHistory
-              .filter(
-                  (msg): msg is { role: string; content: string } =>
-                      Boolean(msg && typeof msg.content === "string" && msg.content.trim().length > 0)
-              )
-              .map((msg) => ({
-                  role: (msg.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
-                  content: msg.content,
-              }))
-              .slice(-20)
-        : [];
+    const { systemPrompt, safeHistory, relevantChunks } = await prepareChatContext(
+        workspaceId,
+        userMessage,
+        conversationHistory,
+        5
+    );
 
     const text = await generateGeminiContent({
         systemPrompt,
         messages: [...safeHistory, { role: "user", content: userMessage }],
-        temperature: 0.7,
+        temperature: 0.35,
         maxOutputTokens: 1000,
     });
 
