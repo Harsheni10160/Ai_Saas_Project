@@ -1,27 +1,55 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { signIn } from "next-auth/react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { GoogleAuthButton } from "@/components/google-auth-button";
+import { getAuthErrorMessage, sanitizeCallbackUrl } from "@/lib/auth-errors";
 import { toast } from "sonner";
 import Link from "next/link";
 import { motion } from "framer-motion";
-import { ArrowRight, CheckCircle2, Command } from "lucide-react";
+import { AlertCircle, Command } from "lucide-react";
 
-export default function LoginPage() {
+function LoginForm() {
     const router = useRouter();
+    const searchParams = useSearchParams();
+    const rawCallbackUrl = searchParams.get("callbackUrl");
+    const errorCode = searchParams.get("error");
+    const urlErrorMessage = getAuthErrorMessage(errorCode);
+
     const [loading, setLoading] = useState(false);
+    const [googleLoading, setGoogleLoading] = useState(false);
+    const [authError, setAuthError] = useState<string | null>(urlErrorMessage);
     const [formData, setFormData] = useState({
         email: "",
         password: "",
     });
 
+    const callbackUrl = sanitizeCallbackUrl(
+        rawCallbackUrl,
+        typeof window !== "undefined" ? window.location.origin : undefined
+    );
+
+    const shownErrorRef = useRef<string | null>(null);
+    useEffect(() => {
+        if (urlErrorMessage && shownErrorRef.current !== errorCode) {
+            shownErrorRef.current = errorCode;
+            setAuthError(urlErrorMessage);
+            toast.error(urlErrorMessage);
+        }
+    }, [errorCode, urlErrorMessage]);
+
+    const isBusy = loading || googleLoading;
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (isBusy) return;
+
         setLoading(true);
+        setAuthError(null);
 
         try {
             const result = await signIn("credentials", {
@@ -34,15 +62,97 @@ export default function LoginPage() {
                 throw new Error("Invalid credentials");
             }
 
-            router.push("/dashboard");
+            router.push(callbackUrl);
             router.refresh();
-        } catch (error: any) {
-            toast.error(error.message || "Login failed");
+        } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : "Login failed";
+            setAuthError(message);
+            toast.error(message);
         } finally {
             setLoading(false);
         }
     };
 
+    return (
+        <div className="space-y-6">
+            {authError && (
+                <div
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-3 text-sm text-red-700"
+                >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                    <span>{authError}</span>
+                </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="space-y-6">
+                <div className="space-y-2">
+                    <Label htmlFor="email">Email</Label>
+                    <Input
+                        id="email"
+                        type="email"
+                        placeholder="name@example.com"
+                        value={formData.email}
+                        onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                        required
+                        disabled={isBusy}
+                        className="h-11 bg-white"
+                    />
+                </div>
+                <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                        <Label htmlFor="password">Password</Label>
+                        <Link
+                            href="/forgot-password"
+                            className="text-sm font-medium text-indigo-600 hover:text-indigo-500"
+                        >
+                            Forgot password?
+                        </Link>
+                    </div>
+                    <Input
+                        id="password"
+                        type="password"
+                        value={formData.password}
+                        onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                        required
+                        disabled={isBusy}
+                        className="h-11 bg-white"
+                    />
+                </div>
+
+                <Button
+                    type="submit"
+                    disabled={isBusy}
+                    className="w-full h-11 bg-zinc-900 hover:bg-zinc-800 text-white"
+                >
+                    {loading && (
+                        <div className="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                    )}
+                    Sign in with Email
+                </Button>
+            </form>
+
+            <div className="relative">
+                <div className="absolute inset-0 flex items-center">
+                    <span className="w-full border-t border-zinc-200" />
+                </div>
+                <div className="relative flex justify-center text-xs uppercase">
+                    <span className="bg-zinc-50 px-2 text-zinc-500">Or continue with</span>
+                </div>
+            </div>
+
+            <GoogleAuthButton
+                callbackUrl={callbackUrl}
+                disabled={isBusy}
+                onLoadingChange={setGoogleLoading}
+                onError={setAuthError}
+                className="w-full h-11 bg-white hover:bg-zinc-50 border-zinc-200 text-zinc-900 font-medium"
+            />
+        </div>
+    );
+}
+
+export default function LoginPage() {
     return (
         <div className="min-h-screen grid lg:grid-cols-2">
             {/* Left: Branding & Testimonial */}
@@ -92,68 +202,15 @@ export default function LoginPage() {
                         <p className="text-zinc-500">Enter your email to sign in to your account</p>
                     </div>
 
-                    <form onSubmit={handleSubmit} className="space-y-6">
-                        <div className="space-y-2">
-                            <Label htmlFor="email">Email</Label>
-                            <Input
-                                id="email"
-                                type="email"
-                                placeholder="name@example.com"
-                                value={formData.email}
-                                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                                required
-                                disabled={loading}
-                                className="h-11 bg-white"
-                            />
-                        </div>
-                        <div className="space-y-2">
-                            <div className="flex items-center justify-between">
-                                <Label htmlFor="password">Password</Label>
-                                <Link
-                                    href="/forgot-password"
-                                    className="text-sm font-medium text-indigo-600 hover:text-indigo-500"
-                                >
-                                    Forgot password?
-                                </Link>
+                    <Suspense
+                        fallback={
+                            <div className="h-48 flex items-center justify-center">
+                                <div className="w-6 h-6 border-2 border-zinc-900 border-t-transparent rounded-full animate-spin" />
                             </div>
-                            <Input
-                                id="password"
-                                type="password"
-                                value={formData.password}
-                                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                                required
-                                disabled={loading}
-                                className="h-11 bg-white"
-                            />
-                        </div>
-
-                        <Button
-                            type="submit"
-                            disabled={loading}
-                            className="w-full h-11 bg-zinc-900 hover:bg-zinc-800 text-white"
-                        >
-                            {loading && <div className="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />}
-                            Sign in with Email
-                        </Button>
-                    </form>
-
-                    <div className="relative">
-                        <div className="absolute inset-0 flex items-center">
-                            <span className="w-full border-t border-zinc-200" />
-                        </div>
-                        <div className="relative flex justify-center text-xs uppercase">
-                            <span className="bg-zinc-50 px-2 text-zinc-500">Or continue with</span>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-4">
-                        <Button variant="outline" type="button" disabled={loading} className="h-11 bg-white">
-                            Github
-                        </Button>
-                        <Button variant="outline" type="button" disabled={loading} className="h-11 bg-white">
-                            Google
-                        </Button>
-                    </div>
+                        }
+                    >
+                        <LoginForm />
+                    </Suspense>
 
                     <p className="px-8 text-center text-sm text-zinc-500">
                         Don&apos;t have an account?{" "}
