@@ -66,11 +66,24 @@ function buildAccountTokenUpdate(account: GoogleProvisionInput["account"]) {
     return update;
 }
 
+function assertAccountDelegate(
+    client: { account?: { findUnique?: unknown } } | null | undefined
+): asserts client is { account: typeof prisma.account } {
+    if (!client?.account || typeof client.account.findUnique !== "function") {
+        throw new OAuthFlowError(
+            "OAuthConfiguration",
+            "Prisma Account model delegate is unavailable. Run `npx prisma generate` during build."
+        );
+    }
+}
+
 /**
  * Resolves an existing user/account or safely creates a new user + default personal workspace
  * after verifying that Google confirmed email ownership.
  */
 export async function resolveOrProvisionGoogleUser(input: GoogleProvisionInput) {
+    assertAccountDelegate(prisma);
+
     if (!input.emailVerified) {
         throw new OAuthFlowError(
             "EmailNotVerified",
@@ -99,6 +112,7 @@ export async function resolveOrProvisionGoogleUser(input: GoogleProvisionInput) 
 
     const runProvisionTransaction = () =>
         prisma.$transaction(async (tx) => {
+        assertAccountDelegate(tx);
         // 1. Existing linked Google Account
         const existingLinked = await tx.account.findUnique({
             where: {
@@ -423,7 +437,12 @@ export function buildAuthOptions(): NextAuthOptions {
             },
             async jwt({ token, user, account }) {
                 if (user) {
-                    if (account?.provider === "google" && account.providerAccountId) {
+                    if (
+                        account?.provider === "google" &&
+                        account.providerAccountId &&
+                        prisma.account &&
+                        typeof prisma.account.findUnique === "function"
+                    ) {
                         const linkedAccount = await prisma.account.findUnique({
                             where: {
                                 provider_providerAccountId: {
