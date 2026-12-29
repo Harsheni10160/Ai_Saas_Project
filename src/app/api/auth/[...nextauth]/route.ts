@@ -1,6 +1,7 @@
 import NextAuth from "next-auth";
 import { NextResponse, type NextRequest } from "next/server";
 import { buildAuthOptions, isGoogleOAuthConfigured } from "@/lib/auth";
+import { resolveRequestOrigin } from "@/lib/auth-errors";
 
 export const dynamic = "force-dynamic";
 
@@ -22,7 +23,8 @@ async function handler(
             hasClientId: Boolean(process.env.GOOGLE_CLIENT_ID?.trim()),
             hasClientSecret: Boolean(process.env.GOOGLE_CLIENT_SECRET?.trim()),
         });
-        return NextResponse.redirect(new URL("/login?error=OAuthConfiguration", req.url));
+        const publicOrigin = resolveRequestOrigin(req);
+        return NextResponse.redirect(new URL("/login?error=OAuthConfiguration", publicOrigin));
     }
 
     return NextAuth(req, context, buildAuthOptions());
