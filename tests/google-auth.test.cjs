@@ -689,3 +689,50 @@ test("NextAuth route generates Google OAuth callback URL and handles cancellatio
     else process.env.NEXTAUTH_SECRET = prevNextSecret;
   }
 });
+
+test("Regression: stale Prisma client missing Account delegate fails explicitly instead of undefined.findUnique, package.json generates Prisma & binds PORT, and login has no broken forgot-password link", async () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  assert.match(pkg.scripts.postinstall || "", /prisma generate/);
+  assert.match(pkg.scripts.build || "", /prisma generate/);
+  assert.match(pkg.scripts.start || "", /\$\{PORT:-3000\}|--port|-p/);
+
+  const loginSrc = fs.readFileSync(path.join(ROOT, "src/app/(auth)/login/page.tsx"), "utf8");
+  assert.doesNotMatch(loginSrc, /forgot-password/);
+
+  const db = createInMemoryPrisma();
+  const stalePrisma = { ...db.client, account: undefined };
+  stalePrisma.$transaction = async (fn) => fn(stalePrisma);
+
+  const authMod = loadWithMocks("src/lib/auth.ts", {
+    "@/lib/prisma": { prisma: stalePrisma },
+  });
+
+  await assert.rejects(
+    () =>
+      authMod.resolveOrProvisionGoogleUser({
+        email: "stale@example.com",
+        emailVerified: true,
+        account: {
+          type: "oauth",
+          provider: "google",
+          providerAccountId: "sub-stale",
+          access_token: null,
+          refresh_token: null,
+          expires_at: null,
+          token_type: null,
+          scope: null,
+          id_token: null,
+          session_state: null,
+        },
+      }),
+    (err) => err && err.name === "OAuthFlowError" && err.code === "OAuthConfiguration"
+  );
+
+  const opts = authMod.buildAuthOptions();
+  const signInRes = await opts.callbacks.signIn({
+    user: { id: "sub-stale", email: "stale@example.com" },
+    account: { provider: "google", type: "oauth", providerAccountId: "sub-stale" },
+    profile: { email: "stale@example.com", email_verified: true },
+  });
+  assert.equal(signInRes, "/login?error=OAuthConfiguration");
+});
