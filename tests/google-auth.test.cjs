@@ -618,6 +618,26 @@ test("NextAuth route generates Google OAuth callback URL and handles cancellatio
     });
     assert.equal(accessDeniedRes.status, 302);
     assert.match(accessDeniedRes.headers.location || "", /\/login\?error=AccessDenied/);
+
+    // 4. Route handler redirects to /login?error=OAuthConfiguration when Google env vars are missing
+    delete process.env.GOOGLE_CLIENT_ID;
+    delete process.env.GOOGLE_CLIENT_SECRET;
+    const { NextRequest } = require("next/server");
+    const route = loadWithMocks("src/app/api/auth/[...nextauth]/route.ts", {
+      "@/lib/prisma": { prisma: db.client },
+    });
+    const missingCbReq = new NextRequest(
+      "https://ai-saas-project-3.onrender.com/api/auth/callback/google?code=abc&state=xyz",
+      { method: "GET" }
+    );
+    const missingCbRes = await route.GET(missingCbReq, {
+      params: { nextauth: ["callback", "google"] },
+    });
+    assert.equal(missingCbRes.status, 307);
+    assert.equal(
+      missingCbRes.headers.get("location"),
+      "https://ai-saas-project-3.onrender.com/login?error=OAuthConfiguration"
+    );
   } finally {
     if (prevId === undefined) delete process.env.GOOGLE_CLIENT_ID;
     else process.env.GOOGLE_CLIENT_ID = prevId;
