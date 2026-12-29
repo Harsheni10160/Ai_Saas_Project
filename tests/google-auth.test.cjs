@@ -619,16 +619,24 @@ test("NextAuth route generates Google OAuth callback URL and handles cancellatio
     assert.equal(accessDeniedRes.status, 302);
     assert.match(accessDeniedRes.headers.location || "", /\/login\?error=AccessDenied/);
 
-    // 4. Route handler redirects to /login?error=OAuthConfiguration when Google env vars are missing
+    // 4. Route handler uses public Render origin (never internal localhost:10000) on unconfigured redirect
     delete process.env.GOOGLE_CLIENT_ID;
     delete process.env.GOOGLE_CLIENT_SECRET;
+    process.env.NEXTAUTH_URL = "https://ai-saas-project-3.onrender.com";
     const { NextRequest } = require("next/server");
     const route = loadWithMocks("src/app/api/auth/[...nextauth]/route.ts", {
       "@/lib/prisma": { prisma: db.client },
     });
     const missingCbReq = new NextRequest(
-      "https://ai-saas-project-3.onrender.com/api/auth/callback/google?code=abc&state=xyz",
-      { method: "GET" }
+      "http://localhost:10000/api/auth/callback/google?code=abc&state=xyz",
+      {
+        method: "GET",
+        headers: {
+          "x-forwarded-host": "ai-saas-project-3.onrender.com",
+          "x-forwarded-proto": "https",
+          host: "localhost:10000",
+        },
+      }
     );
     const missingCbRes = await route.GET(missingCbReq, {
       params: { nextauth: ["callback", "google"] },
@@ -637,6 +645,38 @@ test("NextAuth route generates Google OAuth callback URL and handles cancellatio
     assert.equal(
       missingCbRes.headers.get("location"),
       "https://ai-saas-project-3.onrender.com/login?error=OAuthConfiguration"
+    );
+
+    // 5. Fallback to NEXTAUTH_URL when proxy headers are stripped from internal localhost:10000 URL
+    const noProxyCbReq = new NextRequest(
+      "http://localhost:10000/api/auth/callback/google?code=abc&state=xyz",
+      { method: "GET" }
+    );
+    const noProxyCbRes = await route.GET(noProxyCbReq, {
+      params: { nextauth: ["callback", "google"] },
+    });
+    assert.equal(noProxyCbRes.status, 307);
+    assert.equal(
+      noProxyCbRes.headers.get("location"),
+      "https://ai-saas-project-3.onrender.com/login?error=OAuthConfiguration"
+    );
+
+    // 6. When NEXTAUTH_URL + Google creds are set for production, callbackUrl uses public Render origin
+    process.env.GOOGLE_CLIENT_ID = "prod-google-id";
+    process.env.GOOGLE_CLIENT_SECRET = "prod-google-secret";
+    process.env.NEXTAUTH_URL = "https://ai-saas-project-3.onrender.com";
+    const prodOptions = loadWithMocks("src/lib/auth.ts", {
+      "@/lib/prisma": { prisma: db.client },
+    }).buildAuthOptions();
+    let prodBody;
+    await NextAuth(
+      { method: "GET", headers: { host: "ai-saas-project-3.onrender.com" }, cookies: {}, query: { nextauth: ["providers"] } },
+      { headers: {}, status() { return this; }, getHeader() {}, setHeader() { return this; }, json(p) { prodBody = p; return this; }, send(p) { prodBody = p; return this; }, end() { return this; } },
+      prodOptions
+    );
+    assert.equal(
+      prodBody.google.callbackUrl,
+      "https://ai-saas-project-3.onrender.com/api/auth/callback/google"
     );
   } finally {
     if (prevId === undefined) delete process.env.GOOGLE_CLIENT_ID;
